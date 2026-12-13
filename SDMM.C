@@ -312,49 +312,96 @@ void xmit_mmc (
 /* Receive bytes from the card (bitbanging)                              */
 /*-----------------------------------------------------------------------*/
 
+#define SPI_READ_BIT(reg) \
+   asm mov al, bh; \
+   asm out dx, al; \
+   asm inc dx; \
+   asm in  al, dx; \
+   asm dec dx; \
+   asm and al, MISOPIN; \
+   asm neg al; \
+   asm rcl reg, 1; \
+   asm mov al, bl; \
+   asm out dx, al;
+
+#define SPI_READ_WORD() \
+   asm xor ch, ch; \
+   SPI_READ_BIT(ch) \
+   SPI_READ_BIT(ch) \
+   SPI_READ_BIT(ch) \
+   SPI_READ_BIT(ch) \
+   SPI_READ_BIT(ch) \
+   SPI_READ_BIT(ch) \
+   SPI_READ_BIT(ch) \
+   SPI_READ_BIT(ch) \
+   asm xor ah, ah; \
+   SPI_READ_BIT(ah) \
+   SPI_READ_BIT(ah) \
+   SPI_READ_BIT(ah) \
+   SPI_READ_BIT(ah) \
+   SPI_READ_BIT(ah) \
+   SPI_READ_BIT(ah) \
+   SPI_READ_BIT(ah) \
+   SPI_READ_BIT(ah) \
+   asm mov al, ch; \
+   asm stosw;
+
 static
 void rcvr_mmc (
    BYTE DOSFAR *buff, /* Pointer to read buffer */
    UINT bc            /* Number of bytes to receive */
 )
 {
-   BYTE r;
+   if (bc == 512) {
+      asm push di;
+      asm push es;
+      asm push bp;
+      asm les di, buff;
+      asm mov dx, OUTPORT;
+      asm mov bl, (POWER | MOSIPIN);
+      asm mov bh, (POWER | MOSIPIN | CLOCKPIN);
+      asm cld;
+      asm mov bp, 128;
+   sr512_quad:
+      SPI_READ_WORD()
+      SPI_READ_WORD()
+      asm dec bp;
+      asm jz sr512_done;
+      asm jmp sr512_quad;
+   sr512_done:
+      asm pop bp;
+      asm pop es;
+      asm pop di;
+      return;
+   }
 
-   do {
-      CLOCKBITHIGHMOSIHIGH(); BITDLY();
-      r = 0;  if (DO) r++;  /* bit7 */
-      CLOCKBITLOWMOSIHIGH(); BITDLY();
-
-      CLOCKBITHIGHMOSIHIGH(); BITDLY();
-      r <<= 1; if (DO) r++;   /* bit6 */
-      CLOCKBITLOWMOSIHIGH(); BITDLY();
-
-      CLOCKBITHIGHMOSIHIGH(); BITDLY();
-      r <<= 1; if (DO) r++;   /* bit5 */
-      CLOCKBITLOWMOSIHIGH(); BITDLY();
-
-      CLOCKBITHIGHMOSIHIGH(); BITDLY();
-      r <<= 1; if (DO) r++;   /* bit4 */
-      CLOCKBITLOWMOSIHIGH(); BITDLY();
-
-      CLOCKBITHIGHMOSIHIGH(); BITDLY();
-      r <<= 1; if (DO) r++;   /* bit3 */
-      CLOCKBITLOWMOSIHIGH(); BITDLY();
-
-      CLOCKBITHIGHMOSIHIGH(); BITDLY();
-      r <<= 1; if (DO) r++;   /* bit2 */
-      CLOCKBITLOWMOSIHIGH(); BITDLY();
-
-      CLOCKBITHIGHMOSIHIGH(); BITDLY();
-      r <<= 1; if (DO) r++;   /* bit1 */
-      CLOCKBITLOWMOSIHIGH(); BITDLY();
-
-      CLOCKBITHIGHMOSIHIGH(); BITDLY();
-      r <<= 1; if (DO) r++;   /* bit0 */
-      CLOCKBITLOWMOSIHIGH(); BITDLY();
-
-      *buff++ = r;         /* Store a received byte */
-   } while (--bc);
+   if (!bc) return;
+   asm push di;
+   asm push es;
+   asm les di, buff;
+   asm mov cx, bc;
+   asm mov dx, OUTPORT;
+   asm mov bl, (POWER | MOSIPIN);
+   asm mov bh, (POWER | MOSIPIN | CLOCKPIN);
+   asm cld;
+sr_byte:
+   asm xor ah, ah;
+   SPI_READ_BIT(ah)
+   SPI_READ_BIT(ah)
+   SPI_READ_BIT(ah)
+   SPI_READ_BIT(ah)
+   SPI_READ_BIT(ah)
+   SPI_READ_BIT(ah)
+   SPI_READ_BIT(ah)
+   SPI_READ_BIT(ah)
+   asm mov al, ah;
+   asm stosb;
+   asm dec cx;
+   asm jz sr_done;
+   asm jmp sr_byte;
+sr_done:
+   asm pop es;
+   asm pop di;
 }
 
 /*-----------------------------------------------------------------------*/
@@ -453,7 +500,14 @@ int rcvr_datablock ( /* 1:OK, 0:Failed */
    }
 
    rcvr_mmc(buff, btr);       /* Receive the data block into buffer */
-   rcvr_mmc(d, 2);               /* Discard CRC */
+   asm mov dx, OUTPORT;
+   asm mov cx, 16;
+crc_lp:
+   asm mov al, (POWER | MOSIPIN | CLOCKPIN);
+   asm out dx, al;
+   asm mov al, (POWER | MOSIPIN);
+   asm out dx, al;
+   asm loop crc_lp;           /* Discard 16-bit CRC */
 
    return 1;                  /* Return with success */
 }
